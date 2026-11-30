@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { FinancialDatabase } from './backend/accounts/accounts.ts';
 import { handleFinancialHttp } from './backend/http/accounts-handler.ts';
-import { configuredOrigin, createWorkerAuth, type WorkerBindings } from './backend/auth/worker-auth.ts';
+import { configuredOrigin, createWorkerAuth, passwordRecoveryEnabled, type WorkerBindings } from './backend/auth/worker-auth.ts';
 
 const app = new Hono<{ Bindings: WorkerBindings }>();
 
@@ -17,7 +17,14 @@ app.use('/api/*', async (c, next) => {
   await next();
 });
 
-app.all('/api/auth/*', (c) => createWorkerAuth(c.env).handler(c.req.raw));
+app.all('/api/auth/*', (c) => {
+  const path = new URL(c.req.url).pathname;
+  const recoveryRoute = /^\/api\/auth\/(?:request-password-reset|reset-password)(?:\/|$)/.test(path);
+  if (recoveryRoute && !passwordRecoveryEnabled(c.env)) {
+    return c.json({ error: 'NOT_FOUND' }, 404, { 'cache-control': 'no-store' });
+  }
+  return createWorkerAuth(c.env, promise => c.executionCtx.waitUntil(promise)).handler(c.req.raw);
+});
 
 // These are the ONLY financial endpoints. There is no unprotected wildcard.
 // Actual ownership comes from Better Auth's database-backed getSession, not
