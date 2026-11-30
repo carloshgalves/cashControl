@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
+import {chromium} from 'playwright';
 const BASE='http://127.0.0.1:8787',TAG=randomUUID().slice(0,8);
 const marker='A3_PRIVATE_ONLY_ALICE_'+TAG;
 const users=[
@@ -39,6 +40,64 @@ async function create(path,body,cookie){
  status(r,201,'create '+path);
  return r.data;
 }
+
+async function browserIdentitySwitch(){
+ // Use the SAME two Better Auth accounts as the API suite. This avoids signup
+ // rate-limit interference and tests real cookie state in the browser.
+ const APP='http://127.0.0.1:5173';
+ let ready=false;
+ for(let i=0;i<80;i++){
+  try{if((await fetch(APP)).ok){ready=true;break;}}catch{}
+  await pause(600);
+ }
+ assert(ready,'Local Vite preview not ready');
+ const browser=await chromium.launch({headless:true});
+ const context=await browser.newContext({
+  viewport:{width:1366,height:900},locale:'pt-BR',timezoneId:'America/Fortaleza'
+ });
+ const page=await context.newPage();
+ page.setDefaultTimeout(18000);
+ const pageErrors=[];
+ page.on('pageerror',error=>pageErrors.push(error.message));
+ const login=async user=>{
+  await page.getByLabel('E-mail').fill(user.email);
+  await page.getByLabel('Senha').fill(user.password);
+  await page.getByRole('button',{name:'Entrar com segurança'}).click();
+  await page.getByRole('heading',{name:'Seu dinheiro tem um ritmo.'}).waitFor();
+ };
+ const logout=async()=>{
+  await page.getByRole('button',{name:'Sair com segurança'}).last().click();
+  await page.getByRole('button',{name:'Entrar com segurança'}).waitFor();
+ };
+ try{
+  await page.goto(APP,{waitUntil:'domcontentloaded'});
+  await login(users[0]);
+  await page.getByRole('button',{name:'Minhas contas'}).click();
+  await page.getByText('Conta '+marker).first().waitFor();
+  await logout();
+  await login(users[1]);
+  await page.getByRole('button',{name:'Minhas contas'}).click();
+  assert.equal((await page.locator('body').innerText()).includes(marker),false,
+   'Alice account name persisted in Bob DOM after session switch');
+  const request=await page.request.get(APP+'/api/accounts');
+  assert.equal(request.status(),200);
+  assert.deepEqual((await request.json()).accounts,[],
+   'Bob browser session may not access Alice records');
+  await page.setViewportSize({width:390,height:844});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false,
+   'Switching users caused horizontal overflow at 390px');
+  await logout();
+  await login(users[0]);
+  await page.getByRole('button',{name:'Minhas contas'}).click();
+  await page.getByText('Conta '+marker).first().waitFor();
+  assert.deepEqual(pageErrors,[]);
+  console.log('A3_BROWSER_SESSION_SWITCH_PASS');
+ }finally{
+  await context.close();
+  await browser.close();
+ }
+}
+
 async function main(){
  let ready=false;
  for(let i=0;i<90;i++){
@@ -216,6 +275,7 @@ async function main(){
   401,'stale Alice cookie rejected for export');
  status(await req('/api/accounts',{cookie:bob}),200,'Bob session unaffected by Alice logout');
  console.log('A3_SESSION_REVOCATION_PASS');
+ await browserIdentitySwitch();
  console.log('A3_INTEGRATION_PASS assertions='+assertions);
  console.log('NO_REMOTE_D1 NO_PRODUCTION_DEPLOY NO_REAL_USER_DATA');
 }
