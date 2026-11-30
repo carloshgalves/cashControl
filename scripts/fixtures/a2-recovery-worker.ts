@@ -24,9 +24,9 @@ export default {
     }
     if (url.pathname === '/__a2_fixture/expire') {
       // Expire only fixture tokens. All user accounts are synthetic.
-      await env.DB.prepare('UPDATE verification SET expiresAt=0 WHERE identifier=?')
+      const result=await env.DB.prepare('UPDATE verification SET expiresAt=0 WHERE identifier=?')
         .bind('reset-password:'+body.token).run();
-      return Response.json({ok:true});
+      return Response.json({changed:result.meta.changes});
     }
     if (url.pathname === '/__a2_fixture/expire-sessions') {
       if (!body.email?.endsWith('@example.test')) return new Response(null,{status:400});

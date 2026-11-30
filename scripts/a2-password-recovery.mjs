@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
-const BASE='http://127.0.0.1:8787', KEY=process.env.A2_FIXTURE_KEY;
+const BASE=process.argv.includes('--disabled')?'http://127.0.0.1:8788':'http://127.0.0.1:8787';
+const KEY=process.env.A2_FIXTURE_KEY;
 assert(KEY && KEY.length>=32,'Missing disposable test fixture key');
 const tag=randomUUID().slice(0,8), user='a2-alice-'+tag+'@example.test',
  bob='a2-bob-'+tag+'@example.test', unknown='a2-none-'+tag+'@example.test';
@@ -65,10 +66,21 @@ async function main(){
  check(await call('/api/accounts',{cookie:b}),200,'Bob unaffected');
  const replay=await reset(token,'A2!Replay-'+randomUUID());
  assert(replay.status>=400&&replay.status<500,'Reset replay accepted');
- const oldLogin=await login(user,old);assert(oldLogin.status>=400&&oldLogin.status<500,'Old password still accepted');
+ const oldLogin=await login(user,old);assert(oldLogin.status>=400&&oldLogin.status<500&&oldLogin.status!==429,'Old password rejection not established');
  const fresh=check(await login(user,next),200,'new password login').cookie;
  const records=check(await call('/api/accounts',{cookie:fresh}),200,'financial data retained').data;
  assert.equal(records.accounts.length,1);assert.equal(records.accounts[0].balanceCents,10025);
+ // Exercise a second native reset token expired in the disposable database.
+ check(await requestReset(user),200,'request expiring token');
+ const second=new URL((await mailbox(user,2))[0].url);
+ const expiredToken=new URLSearchParams(second.hash.slice(1)).get('token');
+ assert(expiredToken && expiredToken!==token,'Expected distinct new reset token');
+ const expireResult=check(await fixture('expire',{token:expiredToken}),200,'expire fixture reset token');
+ assert.equal(expireResult.data.changed,1,'Reset token row not expired');
+ const expired=await reset(expiredToken,'A2!Expired-'+randomUUID());
+ assert(expired.status>=400&&expired.status<500&&expired.status!==429,'Expired token rejection not established');
+ check(await call('/api/accounts',{cookie:fresh}),200,'expired reset must not revoke valid session');
+ console.log('A2_EXPIRED_RESET_TOKEN_PASS');
  // Explicit expiry against the persisted session, then verify the financial boundary.
  check(await fixture('expire-sessions',{email:user}),200,'expire fixture session');
  check(await call('/api/accounts',{cookie:fresh}),401,'expired session rejected');
