@@ -42,6 +42,9 @@ async function loginUi(page,user) {
   await page.getByRole('heading',{name:'Seu dinheiro tem um ritmo.'}).waitFor();
 }
 async function modal(page, mode) {
+  // Observe the actual close and refresh boundary before starting another action.
+  await page.getByRole('dialog').waitFor({state:'hidden'});
+  await page.locator('.loading-panel').waitFor({state:'hidden'});
   await page.getByRole('button',{name:'Registrar',exact:true}).click();
   try { await page.getByRole('dialog').waitFor({state:'visible'}); }
   catch(error) {

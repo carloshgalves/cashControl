@@ -376,6 +376,9 @@ export function App() {
   }
   function done() {
     setModal(null); setCompensation(null); setSelectedDay(null);
+    // Close and invalidate the previous snapshot in the same render. Do not
+    // allow a new form to open against stale accounts before the refresh effect.
+    setData(null); setLoading(true);
     setNotice('Registro confirmado e atualizado.');
     setRefreshKey(x=>x+1);
   }
@@ -415,7 +418,7 @@ export function App() {
             disabled={!data || loading || !!error} onClick={() => setReportPreset('all')}>
             <Icon>⇩</Icon> Exportar
           </button>
-          <button className="primary-btn register-btn" onClick={()=>setModal({mode:'expense'})} disabled={!accounts.length}>
+          <button className="primary-btn register-btn" onClick={()=>setModal({mode:'expense'})} disabled={loading||!!error||!accounts.length}>
             <Icon>＋</Icon> Registrar
           </button></div>
       </header>
@@ -597,7 +600,7 @@ export function App() {
         className={view===item.value?'active':''} onClick={()=>moveTo(item.value)}>
         <Icon>{item.icon}</Icon>{item.short}</button>)}
     </nav>
-    <button className="mobile-register" onClick={()=>setModal({mode:'expense'})} disabled={!accounts.length} aria-label="Registrar movimento">＋</button>
+    <button className="mobile-register" onClick={()=>setModal({mode:'expense'})} disabled={loading||!!error||!accounts.length} aria-label="Registrar movimento">＋</button>
     {reportPreset !== null && <ReportDialog month={month} accounts={accounts} initialStatus={reportPreset}
       onClose={() => setReportPreset(null)} onSessionExpired={() => {
         setReportPreset(null); setSession(null); setData(null);
