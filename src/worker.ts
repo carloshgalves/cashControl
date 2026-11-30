@@ -20,8 +20,24 @@ app.use('/api/*', async (c, next) => {
 app.all('/api/auth/*', (c) => {
   const path = new URL(c.req.url).pathname;
   const recoveryRoute = /^\/api\/auth\/(?:request-password-reset|reset-password)(?:\/|$)/.test(path);
-  if (recoveryRoute && !passwordRecoveryEnabled(c.env)) {
-    return c.json({ error: 'NOT_FOUND' }, 404, { 'cache-control': 'no-store' });
+  if (recoveryRoute) {
+    const headers = { 'cache-control': 'no-store' };
+    if (!passwordRecoveryEnabled(c.env)) {
+      return c.json({ error: 'NOT_FOUND' }, 404, headers);
+    }
+    // The future SPA submits the fragment token in the POST body. No GET
+    // callback or token-bearing URL is needed for this application.
+    if (path !== '/api/auth/request-password-reset' && path !== '/api/auth/reset-password') {
+      return c.json({ error: 'NOT_FOUND' }, 404, headers);
+    }
+    if (c.req.method !== 'POST') {
+      return c.json({ error: 'METHOD_NOT_ALLOWED' }, 405, headers);
+    }
+    // Better Auth's CSRF policy for requests without session cookies is not
+    // necessarily the same as the financial API's strict Origin boundary.
+    if (c.req.header('origin') !== configuredOrigin(c.env)) {
+      return c.json({ error: 'FORBIDDEN_ORIGIN' }, 403, headers);
+    }
   }
   return createWorkerAuth(c.env, promise => c.executionCtx.waitUntil(promise)).handler(c.req.raw);
 });
