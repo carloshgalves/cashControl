@@ -1,0 +1,100 @@
+name: MVP local release gate
+on:
+  push:
+    branches: [main, feat/mvp-local-release-gate]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'web/**'
+      - 'migrations/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'package*.json'
+      - 'tsconfig*.json'
+      - 'wrangler.toml.example'
+      - '.github/workflows/mvp-local-release-gate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mvp-local-release-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CI: 'true'
+  WRANGLER_SEND_METRICS: 'false'
+  CLOUDFLARE_API_TOKEN: ''
+  CLOUDFLARE_ACCOUNT_ID: ''
+jobs:
+  static-and-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: TypeScript, build and all unit/regression tests
+        run: |
+          npm run typecheck
+          npm run ui:check
+          npm run ui:build
+          npm test
+          npm run ui:test
+      - name: A1 independent recovery proof
+        run: npm run ops:recovery:drill
+  integrated:
+    name: Integration / ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [p0-financial-api, core-browser, a3-isolation]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Build UI and install Chromium
+        if: matrix.suite != 'p0-financial-api'
+        run: |
+          npm run ui:build
+          npx playwright install --only-shell chromium
+      - name: Fresh local D1 and isolated Better Auth for this suite
+        shell: bash
+        run: |
+          cp wrangler.toml.example wrangler.toml
+          sed -i 's/REPLACE_WITH_REAL_D1_ID/00000000-0000-0000-0000-000000000001/' wrangler.toml
+          echo 'BETTER_AUTH_URL=http://127.0.0.1:8787' > .dev.vars
+          echo "BETTER_AUTH_SECRET=$(openssl rand -hex 32)" >> .dev.vars
+          echo 'ALLOW_SIGN_UP=true' >> .dev.vars
+          npx wrangler d1 migrations apply DB --local --config wrangler.toml
+          npx wrangler dev --local --ip 127.0.0.1 --port 8787 --config wrangler.toml >/tmp/mvp-worker.log 2>&1 &
+          echo $! > /tmp/mvp-worker.pid
+      - name: Start UI
+        if: matrix.suite != 'p0-financial-api'
+        run: |
+          npm run ui:preview >/tmp/mvp-web.log 2>&1 &
+          echo $! > /tmp/mvp-web.pid
+      - name: P0 financial and B5 compensation API
+        if: matrix.suite == 'p0-financial-api'
+        run: node scripts/e2e-auth.mjs
+      - name: Core browser journeys
+        if: matrix.suite == 'core-browser'
+        run: npm run ui:e2e
+      - name: A3 transversal isolation
+        if: matrix.suite == 'a3-isolation'
+        run: node scripts/a3-cross-domain-isolation.mjs
+      - name: Cleanup disposable state
+        if: always()
+        run: |
+          for f in /tmp/mvp-worker.pid /tmp/mvp-web.pid; do
+            if [ -f "$f" ]; then kill "$(cat "$f")" 2>/dev/null || true; fi
+          done
+          rm -f .dev.vars
+          echo 'NO_REMOTE_D1 NO_DEPLOY NO_REAL_USER_DATA'
