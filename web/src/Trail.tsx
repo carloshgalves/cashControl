@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import './trail.css';
+import type { CompensationTarget } from './CompensationDialog.tsx';
 import type { Obligation } from './api.ts';
 import { monthBounds, monthLabel, money, friendlyDate, today } from './finance.ts';
 import {
@@ -13,8 +14,8 @@ function errorMessage(cause: unknown) {
     'Não foi possível consultar os eventos. Os valores não foram estimados. Tente novamente.';
 }
 function visualDay(date: string) { return date.slice(8,10); }
-function EventDetails({ event, asOf, onPay, onCards, obligation }: {
-  event: TrailEvent | null; asOf: string; onPay: (bill: Obligation) => void; onCards:()=>void; obligation?: Obligation;
+function EventDetails({ event, asOf, onPay, onCards, obligation, onCompensation }: {
+  event: TrailEvent | null; asOf: string; onPay: (bill: Obligation) => void; onCards:()=>void; obligation?: Obligation; onCompensation:(target:CompensationTarget)=>void;
 }) {
   if (!event) return <article className="trail-detail"><span className="eyebrow">Detalhes</span>
     <p className="trail-empty">Selecione um evento para ver as informações.</p></article>;
@@ -44,6 +45,8 @@ function EventDetails({ event, asOf, onPay, onCards, obligation }: {
     {obligation && <button className="primary-btn trail-pay" type="button" onClick={() => onPay(obligation)}>
       Registrar pagamento efetivo <span aria-hidden="true">↗</span>
     </button>}
+    {obligation?.state==='open'&&<button className="text-btn b5-action" type="button" onClick={()=>onCompensation({kind:'cancel',id:obligation.obligationId,title:obligation.title})}>Ver cancelamento →</button>}
+    {(event.kind==='expense'||event.kind==='payment')&&event.id.startsWith('movement:')&&<button type="button" className="text-btn" onClick={()=>onCompensation({kind:'refund',id:event.id.slice('movement:'.length),title:event.title})}>Detalhes e reembolso →</button>}
     {event.kind==='obligation' && !obligation && event.id.startsWith('card-invoice:')&&
       <button type="button" className="primary-btn trail-pay" onClick={onCards}>Abrir fatura de cartão e pagar →</button>}
     {event.kind === 'obligation' && !obligation && !event.id.startsWith('card-invoice:') && <p className="trail-hint">Este compromisso não possui valor pendente para pagamento.</p>}
@@ -83,10 +86,10 @@ export function AlertPreview({ onExplore, onOpenCard, refreshKey }: {
   </section>;
 }
 
-export function TimelineScreen({ month, obligations, onPay, onCards, onOpenCard, onExport, refreshKey }: {
+export function TimelineScreen({ month, obligations, onPay, onCards, onOpenCard, onExport, refreshKey, onCompensation }: {
   month: string; obligations: Obligation[]; onPay: (bill: Obligation) => void; onCards:()=>void;
   onOpenCard:(cardId:string,cycle:string)=>void;
-  onExport: (status: TrailFilter) => void; refreshKey: number;
+  onExport: (status: TrailFilter) => void; refreshKey: number; onCompensation:(target:CompensationTarget)=>void;
 }) {
   const asOf = today();
   const [filter, setFilter] = useState<TrailFilter>('all');
@@ -251,7 +254,7 @@ export function TimelineScreen({ month, obligations, onPay, onCards, onOpenCard,
         {loadingMore ? 'Carregando…' : 'Carregar mais eventos'}</button>}
     </section>
     <div className="trail-bottom">
-      <EventDetails event={detailEvent} asOf={asOf} onPay={onPay} onCards={onCards} obligation={activeObligation}/>
+      <EventDetails event={detailEvent} asOf={asOf} onPay={onPay} onCards={onCards} obligation={activeObligation} onCompensation={onCompensation}/>
       <section className="trail-calendar" aria-label="Navegador de datas">
         <div className="trail-cal-head"><h3>{monthLabel(month)}, em um olhar</h3><span>Selecione um dia</span></div>
         <div className="trail-day-grid">{['D','S','T','Q','Q','S','S'].map((label,i)=>
