@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { FinancialDatabase } from './backend/accounts/accounts.ts';
 import { handleFinancialHttp } from './backend/http/accounts-handler.ts';
-import { configuredOrigin, createWorkerAuth, type WorkerBindings } from './backend/auth/worker-auth.ts';
+import { configuredOrigin, createWorkerAuth, passwordRecoveryEnabled, type WorkerBindings } from './backend/auth/worker-auth.ts';
 
 const app = new Hono<{ Bindings: WorkerBindings }>();
 
@@ -17,7 +17,30 @@ app.use('/api/*', async (c, next) => {
   await next();
 });
 
-app.all('/api/auth/*', (c) => createWorkerAuth(c.env).handler(c.req.raw));
+app.all('/api/auth/*', (c) => {
+  const path = new URL(c.req.url).pathname;
+  const recoveryRoute = /^\/api\/auth\/(?:request-password-reset|reset-password)(?:\/|$)/.test(path);
+  if (recoveryRoute) {
+    const headers = { 'cache-control': 'no-store' };
+    if (!passwordRecoveryEnabled(c.env)) {
+      return c.json({ error: 'NOT_FOUND' }, 404, headers);
+    }
+    // The future SPA submits the fragment token in the POST body. No GET
+    // callback or token-bearing URL is needed for this application.
+    if (path !== '/api/auth/request-password-reset' && path !== '/api/auth/reset-password') {
+      return c.json({ error: 'NOT_FOUND' }, 404, headers);
+    }
+    if (c.req.method !== 'POST') {
+      return c.json({ error: 'METHOD_NOT_ALLOWED' }, 405, headers);
+    }
+    // Better Auth's CSRF policy for requests without session cookies is not
+    // necessarily the same as the financial API's strict Origin boundary.
+    if (c.req.header('origin') !== configuredOrigin(c.env)) {
+      return c.json({ error: 'FORBIDDEN_ORIGIN' }, 403, headers);
+    }
+  }
+  return createWorkerAuth(c.env, promise => c.executionCtx.waitUntil(promise)).handler(c.req.raw);
+});
 
 // These are the ONLY financial endpoints. There is no unprotected wildcard.
 // Actual ownership comes from Better Auth's database-backed getSession, not
