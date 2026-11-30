@@ -41,6 +41,9 @@ jobs:
           echo "BETTER_AUTH_SECRET=$(openssl rand -hex 32)" >> .dev.vars
           echo 'ALLOW_SIGN_UP=true' >> .dev.vars
           npx wrangler d1 migrations apply DB --local --config wrangler.toml
+          npx playwright install --only-shell chromium
+          npm run ui:preview >/tmp/a3-web.log 2>&1 &
+          echo $! > /tmp/a3-web.pid
           npx wrangler dev --local --ip 127.0.0.1 --port 8787 --config wrangler.toml >/tmp/a3-worker.log 2>&1 &
           echo $! > /tmp/a3-worker.pid
       - name: Cross-resource access, authorization, aggregate and export adversarial suite
@@ -49,7 +52,9 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if [ -f /tmp/a3-worker.pid ]; then kill "$(cat /tmp/a3-worker.pid)" 2>/dev/null || true; fi
+          for f in /tmp/a3-worker.pid /tmp/a3-web.pid; do
+            if [ -f "$f" ]; then kill "$(cat "$f")" 2>/dev/null || true; fi
+          done
           rm -f .dev.vars
       - name: CI privacy and hosting boundary
         if: always()
