@@ -70,12 +70,20 @@ async function browserIdentitySwitch(){
   await page.getByRole('button',{name:'Entrar com segurança'}).waitFor();
  };
  try{
+  console.log('A3_BROWSER_STEP: OPEN_LOGIN_ALICE');
   await page.goto(APP,{waitUntil:'domcontentloaded'});
   await login(users[0]);
+  console.log('A3_BROWSER_STEP: ALICE_LOGIN_COMPLETE');
+  console.log('A3_BROWSER_STEP: OPEN_ALICE_ACCOUNTS');
   await page.getByRole('button',{name:'Minhas contas'}).click();
   await page.getByText('Conta '+marker).first().waitFor();
+  console.log('A3_BROWSER_STEP: ALICE_ACCOUNTS_VISIBLE');
+  console.log('A3_BROWSER_STEP: ALICE_LOGOUT');
   await logout();
+  console.log('A3_BROWSER_STEP: BOB_LOGIN');
   await login(users[1]);
+  console.log('A3_BROWSER_STEP: BOB_LOGIN_COMPLETE');
+  console.log('A3_BROWSER_STEP: OPEN_BOB_ACCOUNTS');
   await page.getByRole('button',{name:'Minhas contas'}).click();
   assert.equal((await page.locator('body').innerText()).includes(marker),false,
    'Alice account name persisted in Bob DOM after session switch');
@@ -86,7 +94,9 @@ async function browserIdentitySwitch(){
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false,
    'Switching users caused horizontal overflow at 390px');
+  console.log('A3_BROWSER_STEP: BOB_LOGOUT');
   await logout();
+  console.log('A3_BROWSER_STEP: ALICE_RELOGIN');
   await login(users[0]);
   await page.getByRole('button',{name:'Minhas contas'}).click();
   await page.getByText('Conta '+marker).first().waitFor();
