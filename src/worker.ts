@@ -65,7 +65,7 @@ app.all('/api/accounts/:accountId', async (c) => {
 });
 
 // Use the same verified-session boundary as the account endpoints.
-for (const path of ['/api/movements', '/api/movements/:movementId']) {
+for (const path of ['/api/movements', '/api/movements/:movementId', '/api/movements/:movementId/refund-eligibility']) {
   app.all(path, (c) => {
     const auth = createWorkerAuth(c.env);
     return handleFinancialHttp(
