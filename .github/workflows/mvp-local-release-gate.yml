@@ -52,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [p0-financial-api, core-browser, a3-isolation]
+        suite: [p0-financial-api, core-browser, a3-isolation, b5-browser]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -90,6 +90,9 @@ jobs:
       - name: A3 transversal isolation
         if: matrix.suite == 'a3-isolation'
         run: node scripts/a3-cross-domain-isolation.mjs
+      - name: B5 authenticated compensation journeys
+        if: matrix.suite == 'b5-browser'
+        run: node web/tests/b5-compensations-browser-e2e.mjs
       - name: Cleanup disposable state
         if: always()
         run: |
