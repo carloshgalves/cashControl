@@ -274,3 +274,32 @@ export async function refundPaidExpense(
   if (!result) throw new Error('Refund was not persisted');
   return result;
 }
+
+/** Read-only hints from the same persisted facts as the mutation guards.
+ * These are not authorizations to write: the SQL triggers recheck on commit. */
+export async function cancellationEligibility(db: FinancialDatabase, actor: AuthenticatedActor, id: string) {
+  const owner=requireOwner(actor); checkId(id);
+  const row=await db.prepare(`SELECT o.total_cents, o.outstanding_cents, o.canceled_at,
+    EXISTS(SELECT 1 FROM financial_obligation_payments p WHERE p.owner_user_id=o.owner_user_id AND p.obligation_id=o.obligation_id) AS paid,
+    EXISTS(SELECT 1 FROM salary_withheld_obligation_payments p WHERE p.owner_user_id=o.owner_user_id AND p.obligation_id=o.obligation_id) AS withheld,
+    EXISTS(SELECT 1 FROM debt_renegotiations a WHERE a.owner_user_id=o.owner_user_id AND a.obligation_id=o.obligation_id) AS renegotiated
+    FROM financial_obligation_balances o WHERE o.owner_user_id=? AND o.obligation_id=?`)
+    .bind(owner,id).first<{total_cents:number;outstanding_cents:number;canceled_at:string|null;paid:number;withheld:number;renegotiated:number}>();
+  if(!row)return null;
+  const reason=row.canceled_at!==null?'canceled':row.renegotiated?'renegotiated':row.paid||row.withheld?'payment_history':row.outstanding_cents<=0?'settled':null;
+  return {eligible:reason===null,reason,outstandingCents:row.outstanding_cents};
+}
+export async function refundEligibility(db: FinancialDatabase, actor: AuthenticatedActor, id: string) {
+  const owner=requireOwner(actor); checkId(id);
+  const movement=await getMovement(db,actor,id);
+  if(!movement)return null;
+  const row=await db.prepare(`SELECT
+    EXISTS(SELECT 1 FROM card_invoice_payments p WHERE p.owner_user_id=?1 AND p.movement_id=?2) AS card,
+    EXISTS(SELECT 1 FROM debt_renegotiation_payments p WHERE p.owner_user_id=?1 AND p.movement_id=?2) AS agreement,
+    EXISTS(SELECT 1 FROM financial_obligation_payments p JOIN debt_renegotiations a ON a.owner_user_id=p.owner_user_id AND a.obligation_id=p.obligation_id WHERE p.owner_user_id=?1 AND p.movement_id=?2) AS replaced,
+    (SELECT p.obligation_id FROM financial_obligation_payments p WHERE p.owner_user_id=?1 AND p.movement_id=?2) AS obligation_id`)
+    .bind(owner,id).first<{card:number;agreement:number;replaced:number;obligation_id:string|null}>();
+  const remainingCents=movement.direction==='expense'?movement.amountCents-movement.refundedCents:0;
+  const reason=movement.direction!=='expense'?'not_expense':row?.card?'card_payment':row?.agreement||row?.replaced?'renegotiated':remainingCents<=0?'fully_refunded':null;
+  return {eligible:reason===null,reason,remainingCents,obligationId:row?.obligation_id??null,movement};
+}

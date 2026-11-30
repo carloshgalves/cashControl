@@ -12,7 +12,7 @@ import { parseCents } from '../../domain/money.ts';
 import { getMovement, listMovements, postMovement } from '../movements/movements.ts';
 import { createObligation, getObligation, listObligations, listObligationPayments, payObligation } from '../obligations/obligations.ts';
 import { createInternalTransfer, getInternalTransfer, listInternalTransfers } from '../transfers/transfers.ts';
-import { cancelUnpaidObligation, getExpenseRefund, listExpenseRefunds, refundPaidExpense } from '../compensations/compensations.ts';
+import { cancelUnpaidObligation, getExpenseRefund, listExpenseRefunds, refundPaidExpense, cancellationEligibility, refundEligibility } from '../compensations/compensations.ts';
 import { getDashboard } from '../dashboard/dashboard.ts';
 import { listTimeline, listDueAlerts } from '../timeline/timeline.ts';
 import { makeReport, ReportAccountNotFound, ReportReconciliationError } from '../reports/report.ts';
@@ -200,7 +200,16 @@ export async function handleFinancialHttp(
       });
       return json({ refund }, 201);
     }
+    const refundCheck = path.match(/^\/api\/movements\/([0-9a-f-]{36})\/refund-eligibility$/);
+    if (method === 'GET' && refundCheck) {
+      const eligibility=await refundEligibility(database,actor,refundCheck[1]!);
+      return eligibility?json({eligibility}):error(404,'NOT_FOUND');
+    }
     const cancellationPath = path.match(/^\/api\/obligations\/([0-9a-f-]{36})\/cancel$/);
+    if (method === 'GET' && cancellationPath) {
+      const eligibility=await cancellationEligibility(database,actor,cancellationPath[1]!);
+      return eligibility?json({eligibility}):error(404,'NOT_FOUND');
+    }
     if (method === 'POST' && cancellationPath) {
       if (!request.body) return error(400, 'INVALID_BODY');
       const bytes = await readBounded(request, 4096);

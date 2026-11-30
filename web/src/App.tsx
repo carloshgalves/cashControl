@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { ApiError, allPages, getSession, login, logout, request, snapshot } from './api.ts';
 import { AlertPreview, TimelineScreen } from './Trail.tsx';
+import { CompensationDialog, type CompensationTarget } from './CompensationDialog.tsx';
 import { ReportDialog } from './ReportDialog.tsx';
 import { CardScreen } from './CardScreen.tsx';
 import { WorkScreen } from './WorkScreen.tsx';
@@ -299,12 +300,13 @@ export function App() {
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [expandedBill, setExpandedBill] = useState<string | null>(null);
   const [modal, setModal] = useState<{mode: EntryMode; bill?: Obligation} | null>(null);
+  const [compensation,setCompensation]=useState<CompensationTarget|null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [cardJump,setCardJump]=useState<{cardId:string;cycle:string}|null>(null);
   // Stable callbacks prevent card effects from refetching every time the
   // parent renders and stop a consumed alert target from reselecting a card.
   const invalidateSession=useCallback(()=>{
-    setSession(null);setData(null);setView('overview');setCardJump(null);
+    setSession(null);setData(null);setView('overview');setCardJump(null);setCompensation(null);setModal(null);
   },[]);
   const clearCardJump=useCallback(()=>setCardJump(null),[]);
   const [reportPreset, setReportPreset] = useState<TrailFilter | null>(null);
@@ -330,7 +332,7 @@ export function App() {
       setData(result);
     }).catch(cause => {
       if (controller.signal.aborted) return;
-      if (cause instanceof ApiError && cause.status === 401) { setSession(null); setData(null); return; }
+      if (cause instanceof ApiError && cause.status === 401) { setSession(null); setData(null); setCompensation(null); return; }
       setError(cause instanceof Error && cause.message.includes('não conferem') ? cause.message : readableError(cause));
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
@@ -359,7 +361,7 @@ export function App() {
     setSigningOut(true);
     try {
       await logout();
-      setSession(null); setData(null); setModal(null); setReportPreset(null); setError('');
+      setSession(null); setData(null); setModal(null); setCompensation(null); setReportPreset(null); setError('');
       // Never retain the previous user's navigation, selected account/day or
       // financial context when a different session signs in on this tab.
       setView('overview'); setMonth(today().slice(0,7)); setWeek(1);
@@ -373,7 +375,10 @@ export function App() {
     setSelectedAccount(null); setExpandedBill(null);
   }
   function done() {
-    setModal(null); setSelectedDay(null);
+    setModal(null); setCompensation(null); setSelectedDay(null);
+    // Close and invalidate the previous snapshot in the same render. Do not
+    // allow a new form to open against stale accounts before the refresh effect.
+    setData(null); setLoading(true);
     setNotice('Registro confirmado e atualizado.');
     setRefreshKey(x=>x+1);
   }
@@ -386,7 +391,7 @@ export function App() {
   if (!session) return <Login onSuccess={value => {
     setView('overview'); setSelectedAccount(null); setSelectedDay(null);
     setExpandedBill(null); setWeek(1); setMonth(today().slice(0,7));
-    setSession(value); setData(null); setReportPreset(null); setCardJump(null); setError(''); setNotice('');
+    setSession(value); setData(null); setCompensation(null); setReportPreset(null); setCardJump(null); setError(''); setNotice('');
   }}/>;
 
   return <div className="app-shell">
@@ -413,7 +418,7 @@ export function App() {
             disabled={!data || loading || !!error} onClick={() => setReportPreset('all')}>
             <Icon>⇩</Icon> Exportar
           </button>
-          <button className="primary-btn register-btn" onClick={()=>setModal({mode:'expense'})} disabled={!accounts.length}>
+          <button className="primary-btn register-btn" onClick={()=>setModal({mode:'expense'})} disabled={loading||!!error||!accounts.length}>
             <Icon>＋</Icon> Registrar
           </button></div>
       </header>
@@ -454,7 +459,7 @@ export function App() {
         {view==='overview' && <AlertPreview refreshKey={refreshKey} onExplore={()=>moveTo('trail')} onOpenCard={openCardAlert}/>}
         {view==='trail' && <TimelineScreen month={month} obligations={data.obligations} refreshKey={refreshKey}
           onPay={bill=>setModal({mode:'pay',bill})} onCards={()=>moveTo('cards')} onOpenCard={openCardAlert}
-          onExport={status=>setReportPreset(status)}/>}
+          onExport={status=>setReportPreset(status)} onCompensation={setCompensation}/>}
         {view==='overview' && <div className="grid-main">
           <div className="main-column">
             <section className="balance-panel" aria-labelledby="balance-title">
@@ -528,6 +533,7 @@ export function App() {
                 {expandedBill===b.obligationId&&<div className="bill-expanded">
                   <p>Já pago: {money(b.paidCents)}. Pendente: {money(b.outstandingCents)}.</p>
                   <button className="text-btn" onClick={()=>setModal({mode:'pay',bill:b})}>Registrar pagamento →</button>
+                  {b.state==='open'&&<button className="text-btn b5-action" onClick={()=>setCompensation({kind:'cancel',id:b.obligationId,title:b.title})}>Ver cancelamento →</button>}
                 </div>}
               </div>) : <div className="empty-state">Nenhum vencimento pendente neste mês.</div>}
               <div className="horizon-total"><span>Total pendente · todos os meses</span>
@@ -545,7 +551,7 @@ export function App() {
         {view==='movement' && <section className="flow-panel wide-section">
           <div className="section-head"><div><h2>Trilha do dinheiro</h2><p>Eventos reais registrados em {monthLabel(month)}.</p></div>
             <button className="primary-btn" disabled={!accounts.length} onClick={()=>setModal({mode:'expense'})}>＋ Novo movimento</button></div>
-          <div className="timeline-list">{activities.length ? activities.map(item=><Activity key={item.id} item={item}/>) :
+          <div className="timeline-list">{activities.length ? activities.map(item=><div className="b5-movement" key={item.id}><Activity item={item}/>{item.kind==='expense'&&<button className="text-btn" onClick={()=>setCompensation({kind:'refund',id:item.id,title:item.title})}>Detalhes e reembolso →</button>}</div>) :
             <div className="empty-state">Sem movimentos registrados neste mês.</div>}</div>
         </section>}
         {view==='calendar' && <section className="flow-panel wide-section">
@@ -568,7 +574,7 @@ export function App() {
             <h3>{friendlyDate(focusDay)}</h3>
             {dateBills.length?dateBills.map(b=><div key={b.obligationId} className="agenda-detail">
               <div><strong>{b.title}</strong><small>Pendente: {money(b.outstandingCents)} · Pago: {money(b.paidCents)}</small></div>
-              <button className="text-btn" onClick={()=>setModal({mode:'pay',bill:b})}>Registrar pagamento →</button></div>) :
+              <div className="b5-agenda-actions"><button className="text-btn" onClick={()=>setModal({mode:'pay',bill:b})}>Registrar pagamento →</button>{b.state==='open'&&<button className="text-btn b5-action" onClick={()=>setCompensation({kind:'cancel',id:b.obligationId,title:b.title})}>Ver cancelamento →</button>}</div></div>) :
               <p className="muted">Nenhum compromisso vence neste dia.</p>}
           </div>
         </section>}
@@ -594,12 +600,13 @@ export function App() {
         className={view===item.value?'active':''} onClick={()=>moveTo(item.value)}>
         <Icon>{item.icon}</Icon>{item.short}</button>)}
     </nav>
-    <button className="mobile-register" onClick={()=>setModal({mode:'expense'})} disabled={!accounts.length} aria-label="Registrar movimento">＋</button>
+    <button className="mobile-register" onClick={()=>setModal({mode:'expense'})} disabled={loading||!!error||!accounts.length} aria-label="Registrar movimento">＋</button>
     {reportPreset !== null && <ReportDialog month={month} accounts={accounts} initialStatus={reportPreset}
       onClose={() => setReportPreset(null)} onSessionExpired={() => {
         setReportPreset(null); setSession(null); setData(null);
         setError(''); setNotice(''); setView('overview'); setSelectedAccount(null);
       }}/>} 
+    {compensation&&<CompensationDialog key={session.user.id+':'+compensation.kind+':'+compensation.id} target={compensation} accounts={accounts} onClose={()=>setCompensation(null)} onComplete={done} onUnauthorized={invalidateSession}/>}
     {modal&&<Dialog mode={modal.mode} bill={modal.bill} accounts={accounts}
       onClose={()=>setModal(null)} onComplete={done}/>}
   </div>;

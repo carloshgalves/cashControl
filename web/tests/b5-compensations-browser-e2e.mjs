@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {chromium} from 'playwright';
+const API='http://127.0.0.1:8787',APP='http://127.0.0.1:5173',tag=randomUUID().slice(0,8);
+const users=[0,1].map(i=>({email:'b5-'+i+'-'+tag+'@example.test',name:'B5 Test '+i,password:'Secure!B5-'+randomUUID()}));
+const key=()=> 'b5-'+randomUUID();
+async function ready(){for(let i=0;i<90;i++){try{if((await fetch(API+'/api/accounts')).status===401&&(await fetch(APP)).ok)return;}catch{}await new Promise(r=>setTimeout(r,600));}throw Error('B5 local worker not ready');}
+async function run(){
+ await ready();
+ for(const u of users){const r=await fetch(API+'/api/auth/sign-up/email',{method:'POST',headers:{origin:API,'content-type':'application/json'},body:JSON.stringify(u)});assert.equal(r.status,200,'signup');}
+ const browser=await chromium.launch({headless:true});
+ const ctx=await browser.newContext({viewport:{width:1366,height:900},locale:'pt-BR',timezoneId:'America/Fortaleza'});
+ const page=await ctx.newPage();page.setDefaultTimeout(20000);await page.clock.setFixedTime(new Date('2026-11-30T15:00:00Z'));
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const login=async u=>{await page.getByLabel('E-mail').fill(u.email);await page.getByLabel('Senha').fill(u.password);await page.getByRole('button',{name:'Entrar com segurança'}).click();await page.getByRole('heading',{name:'Seu dinheiro tem um ritmo.'}).waitFor();};
+ const post=async(path,body)=>{const r=await page.request.post(APP+path,{data:{idempotencyKey:key(),...body}});assert.equal(r.status(),201,'fixture '+path);return r.json();};
+ const get=async path=>{const r=await page.request.get(APP+path);assert.equal(r.status(),200,'read '+path);return r.json();};
+ const dialog=()=>page.getByRole('dialog');
+ const openRefund=async title=>{const row=page.locator('.b5-movement').filter({hasText:title});await row.getByRole('button',{name:'Detalhes e reembolso'}).click();await dialog().getByText('Disponível para devolver',{exact:true}).waitFor();};
+ const dashboard=async()=> (await get('/api/dashboard?from=2026-11-01&to=2026-11-30')).dashboard;
+ try{
+  await page.goto(APP);await login(users[0]);
+  const account=(await post('/api/accounts',{name:'Carteira B5',kind:'general',funding:{mode:'external',amount:'500.00'}})).account;
+  const canceled=(await post('/api/obligations',{title:'Internet B5',amount:'100.00',dueOn:'2026-11-30'})).obligation;
+  const linked=(await post('/api/obligations',{title:'Curso B5',amount:'100.00',dueOn:'2026-11-30'})).obligation;
+  const expense=(await post('/api/movements',{accountId:account.accountId,direction:'expense',amount:'150.00',description:'Material B5',occurredOn:'2026-11-24',method:'debit'})).movement;
+  const paid=(await post('/api/obligations/'+linked.obligationId+'/payments',{accountId:account.accountId,amount:'80.00',paidOn:'2026-11-25',method:'pix'})).payment;
+  const before=await dashboard();assert.equal(before.balances.totalCents,27000);
+  await page.reload();await page.getByRole('heading',{name:'Seu dinheiro tem um ritmo.'}).waitFor();
+  await page.getByRole('button',{name:/Internet B5/}).first().click();
+  await page.getByRole('button',{name:'Ver cancelamento'}).first().click();
+  await dialog().getByRole('button',{name:'Confirmar cancelamento'}).waitFor();
+  await dialog().getByLabel('Motivo (opcional)').fill('Serviço cancelado');
+  await dialog().getByRole('button',{name:'Confirmar cancelamento'}).click();
+  await dialog().waitFor({state:'hidden'});
+  assert.equal((await get('/api/obligations/'+canceled.obligationId)).obligation.state,'canceled');
+  assert.equal((await dashboard()).balances.totalCents,27000);
+  console.log('B5_UI_CANCEL_NO_CASH_PASS');
+  await page.getByRole('button',{name:'Movimentos',exact:true}).click();
+  await openRefund('Material B5');
+  await dialog().getByLabel('Valor recebido (R$)').fill('150,01');
+  assert.equal(await dialog().getByRole('button',{name:'Confirmar valor recebido'}).isDisabled(),true);
+  await dialog().getByLabel('Valor recebido (R$)').fill('50,00');
+  await dialog().getByLabel('Conta que recebeu').selectOption(account.accountId);
+  await dialog().getByLabel('Meio real de recebimento').selectOption('cash');
+  await dialog().getByLabel('Data efetiva do recebimento').fill('2026-11-23');
+  assert.equal(await dialog().getByRole('button',{name:'Confirmar valor recebido'}).isDisabled(),true);
+  await dialog().getByLabel('Data efetiva do recebimento').fill('2026-11-30');
+  await dialog().getByRole('button',{name:'Confirmar valor recebido'}).click();await dialog().waitFor({state:'hidden'});
+  assert.equal((await dashboard()).balances.totalCents,32000);
+  assert.equal((await get('/api/movements/'+expense.movementId)).movement.refundedCents,5000);
+  await openRefund('Material B5');await dialog().getByText('Histórico de reembolsos (1)').waitFor();
+  await dialog().getByRole('button',{name:'Fechar diálogo'}).click();
+  console.log('B5_UI_REFUND_LIMIT_DATE_HISTORY_PASS');
+  const payment=(await get('/api/movements/'+paid.movementId)).movement;
+  await openRefund(payment.description);
+  await dialog().getByLabel('Valor recebido (R$)').fill('30,00');
+  await dialog().getByLabel('Conta que recebeu').selectOption(account.accountId);
+  await dialog().getByLabel('Meio real de recebimento').selectOption('pix');
+  await page.setViewportSize({width:390,height:844});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false);
+  await dialog().getByRole('button',{name:'Confirmar valor recebido'}).click();await dialog().waitFor({state:'hidden'});
+  const final=await dashboard();assert.equal(final.balances.totalCents,35000);
+  assert.deepEqual([final.cashFlow.incomeCents,final.cashFlow.expensesCents,final.cashFlow.refundsCents],[0,23000,8000]);
+  assert.equal((await get('/api/obligations/'+linked.obligationId)).obligation.outstandingCents,5000);
+  assert.equal((await get('/api/obligations/'+linked.obligationId+'/cancel')).eligibility.eligible,false);
+  console.log('B5_UI_LINKED_PAYMENT_MOBILE_PASS');
+  await page.getByRole('button',{name:'Sair com segurança'}).last().click();await page.getByRole('button',{name:'Entrar com segurança'}).waitFor();await login(users[1]);
+  for(const path of ['/api/obligations/'+linked.obligationId+'/cancel','/api/movements/'+expense.movementId+'/refund-eligibility'])assert.equal((await page.request.get(APP+path)).status(),404,'foreign eligibility');
+  assert.equal((await dashboard()).balances.totalCents,0);
+  assert.deepEqual(errors,[]);
+  console.log('B5_UI_OWNER_SCOPE_PASS');
+ }finally{await ctx.close();await browser.close();}
+}
+run().catch(e=>{console.error('B5_UI_FAIL',e.message);process.exitCode=1;});
