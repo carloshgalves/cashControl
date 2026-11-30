@@ -8,6 +8,8 @@ export type WorkerBindings = {
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
   ALLOW_SIGN_UP?: string;
+  ENABLE_PASSWORD_RECOVERY?: string;
+  PASSWORD_RECOVERY_MAILER?: { fetch(request: Request): Promise<Response> };
 };
 
 export function configuredOrigin(env: WorkerBindings): string {
@@ -24,8 +26,35 @@ export function configuredOrigin(env: WorkerBindings): string {
   return base.origin;
 }
 
+/** Recovery stays disabled without explicit opt-in AND a trusted service binding.
+ * The service is not a user-controlled URL or public HTTP endpoint. */
+export function passwordRecoveryEnabled(env: WorkerBindings): boolean {
+  return env.ENABLE_PASSWORD_RECOVERY === 'true' &&
+    typeof env.PASSWORD_RECOVERY_MAILER?.fetch === 'function';
+}
+
+type Defer = (promise: Promise<unknown>) => void;
+
+async function deliverRecovery(
+  mailer: NonNullable<WorkerBindings['PASSWORD_RECOVERY_MAILER']>,
+  origin: string,
+  email: string,
+  token: string,
+) {
+  // A fixed same-origin SPA destination. The token remains in the fragment,
+  // never in the initial HTTP request, and the future UI must clear it promptly.
+  const link = new URL('/reset-password', origin);
+  link.hash = new URLSearchParams({ token }).toString();
+  const response = await mailer.fetch(new Request('https://recovery-mail.internal/send', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ to: email, kind: 'password_reset', url: link.href }),
+  }));
+  if (!response.ok) throw new Error('RECOVERY_DELIVERY_FAILED');
+}
+
 /** Better Auth owns password hashing, token issuance, sessions and revocation. */
-export function createWorkerAuth(env: WorkerBindings) {
+export function createWorkerAuth(env: WorkerBindings, defer?: Defer) {
   const origin = configuredOrigin(env);
   return betterAuth({
     ...withCloudflare({
@@ -44,6 +73,17 @@ export function createWorkerAuth(env: WorkerBindings) {
         minPasswordLength: 12,
         maxPasswordLength: 128,
         autoSignIn: false,
+        // Explicit, short-lived recovery token and revocation of all old sessions.
+        resetPasswordTokenExpiresIn: 15 * 60,
+        revokeSessionsOnPasswordReset: true,
+        ...(passwordRecoveryEnabled(env) && defer ? {
+          sendResetPassword: async ({ user, token }: { user: { email: string }; token: string }) => {
+            // Never wait for the mailer in the public response or expose its error
+            // (account enumeration). Keep execution alive on Workers.
+            defer(deliverRecovery(env.PASSWORD_RECOVERY_MAILER!, origin, user.email, token)
+              .catch(() => { console.warn('RECOVERY_DELIVERY_FAILED'); }));
+          },
+        } : {}),
       },
       session: { cookieCache: { enabled: false } },
       rateLimit: {
@@ -54,6 +94,8 @@ export function createWorkerAuth(env: WorkerBindings) {
         customRules: {
           '/sign-in/email': { window: 60, max: 5 },
           '/sign-up/email': { window: 3600, max: 3 },
+          '/request-password-reset': { window: 60, max: 5 },
+          '/reset-password': { window: 60, max: 5 },
         },
       },
       advanced: { useSecureCookies: origin.startsWith('https:') },
