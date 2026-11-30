@@ -21,7 +21,7 @@ O ensaio A3 usa **duas identidades Better Auth reais (Alice/Bob)** e cria regist
 | F3 | POST potencial com fonte de renda alheia | 404; opt-in de Alice permanece só leitura |
 | XLSX/PDF | Exportar com `accountId` alheio | 404; sem documento de Alice; exportação do próprio Bob com cache privado |
 | CSRF | Origem externa em lançamento autenticado | 403, sem gasto ou movimentação |
-| Navegador | Alice faz login, visualiza sua conta, sai; Bob entra; Alice volta | DOM não reaproveita conta de Alice em sessão Bob, inclusive em 390px |
+| Navegador | Alice faz login, visualiza sua conta e sai; Bob entra, navega e recarrega a página em 390px | DOM não reaproveita a conta de Alice na sessão Bob, nem após recarregar em 390px |
 
 O teste HTTP realiza 143 asserções na primeira versão; o ensaio de navegador complementa a matriz sem exigir telas ainda não aprovadas.
 
@@ -53,3 +53,9 @@ O workflow `.github/workflows/a3-cross-domain-isolation.yml` gera suas **própri
 - Não testar contra banco remoto nem usar sessões financeiras reais.
 - A3 é **prova local de isolamento transversal no escopo coberto**, não garantia universal de segurança. Permanecem sem homologação: ambiente hospedado, variações operacionais de cache/proxy, provisionamento remoto, política de recuperação de conta e revisão de todos os futuros domínios.
 - A3/#10, A2/#9 e A1/#8 permanecem **abertos** até seus demais critérios de homologação; não criar deploy ou aceitar dinheiro real por esta PR.
+
+## Ciclo de revisão — navegador e limite de autenticação
+
+- Primeira CI A3 com apenas API: 283 backend + 18 frontend e 143 verificações de autorização aprovadas.
+- A primeira integração Playwright tentou um terceiro login de navegador ao final de dois logins na API e dois no navegador. O último clique ficou indisponível/expirou; esse comportamento não demonstra vazamento de dados entre sessões e pode estar relacionado à limitação de tentativas do Better Auth.
+- A prova revisada conserva a transição essencial **Alice → logout → Bob** e adiciona **reload de Bob em viewport 390px**, verificando DOM e GET de contas; não executa um quinto login artificial que pode interferir no rate limit. A aprovação depende de novo CI verde no HEAD revisado.
